@@ -17,9 +17,9 @@ import json
 import logging
 import re
 from ast import literal_eval
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
-from jinja2 import meta
+from jinja2 import Template, meta
 from jinja2.sandbox import SandboxedEnvironment
 
 from nemoguardrails.exceptions import ToolConversationTooLongError
@@ -58,6 +58,7 @@ from nemoguardrails.llm.types import Task
 from nemoguardrails.rails.llm.config import MessageTemplate, RailsConfig, TaskPrompt
 
 _SINGLE_VAR_PATTERN = re.compile(r"^\{\{\s*(\w+)\s*\}\}$")
+_TEMPLATE_CACHE_SIZE = 512
 
 
 class LLMTaskManager:
@@ -68,6 +69,9 @@ class LLMTaskManager:
         self.config = config
         # Initialize the environment for rendering templates.
         self.env = SandboxedEnvironment()
+        # Compiled templates and their variables, by template text. Prompt templates
+        # come from the config, so the same few strings are rendered on every request.
+        self._template_cache: Dict[str, Tuple[Template, Set[str]]] = {}
 
         # Register the default filters.
         self.env.filters["colang"] = colang
@@ -132,10 +136,16 @@ class LLMTaskManager:
         :return: The rendered template.
         :rtype: str.
         """
-        template = self.env.from_string(template_str)
-
-        # First, we extract all the variables from the template.
-        variables = meta.find_undeclared_variables(self.env.parse(template_str))
+        cached = self._template_cache.get(template_str)
+        if cached is None:
+            template = self.env.from_string(template_str)
+            # First, we extract all the variables from the template.
+            variables = meta.find_undeclared_variables(self.env.parse(template_str))
+            if len(self._template_cache) >= _TEMPLATE_CACHE_SIZE:
+                self._template_cache.clear()
+            self._template_cache[template_str] = (template, variables)
+        else:
+            template, variables = cached
 
         # This is the context that will be passed to the template when rendering.
         render_context = {
